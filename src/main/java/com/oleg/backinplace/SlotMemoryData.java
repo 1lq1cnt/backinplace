@@ -2,21 +2,33 @@ package com.oleg.backinplace;
 
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
-import net.minecraft.core.Holder;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntPredicate;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.component.DataComponentType;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CollectionTag;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.enchantment.EnchantmentEffectComponents;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
@@ -64,6 +76,11 @@ public final class SlotMemoryData extends SavedData {
 		return server.getDataStorage().computeIfAbsent(TYPE);
 	}
 
+	public static boolean hasSnapshot(UUID playerId, ServerLevel level) {
+		MinecraftServer server = level.getServer();
+		return server != null && get(server).snapshots.containsKey(playerId);
+	}
+
 	public static void capture(Player player, ServerLevel level) {
 		if (level.getGameRules().get(GameRules.KEEP_INVENTORY)) {
 			return;
@@ -74,11 +91,12 @@ public final class SlotMemoryData extends SavedData {
 		}
 
 		Inventory inventory = player.getInventory();
+		HolderLookup.Provider registries = server.registryAccess();
 		Map<Integer, ItemSignature> captured = new LinkedHashMap<>();
 		for (int slot = 0; slot <= LAST_TRACKED_SLOT; slot++) {
 			ItemStack stack = inventory.getItem(slot);
 			if (!stack.isEmpty() && !EnchantmentHelper.has(stack, EnchantmentEffectComponents.PREVENT_EQUIPMENT_DROP)) {
-				captured.put(slot, ItemSignature.from(stack));
+				captured.put(slot, ItemSignature.from(stack, registries));
 			}
 		}
 		if (captured.isEmpty()) {
@@ -92,29 +110,30 @@ public final class SlotMemoryData extends SavedData {
 		data.setDirty();
 	}
 
-	public static boolean tryRestore(Inventory inventory, ServerLevel level, ItemStack incoming) {
+	public static boolean restoreOrFallback(Inventory inventory, ServerLevel level, ItemStack incoming, BooleanSupplier vanillaAdd) {
 		MinecraftServer server = level.getServer();
 		if (server == null || incoming.isEmpty()) {
-			return false;
+			return vanillaAdd.getAsBoolean();
 		}
 
 		SlotMemoryData data = get(server);
 		UUID playerId = inventory.player.getUUID();
 		PlayerSnapshot snapshot = data.snapshots.get(playerId);
 		if (snapshot == null) {
-			return false;
+			return vanillaAdd.getAsBoolean();
 		}
 
 		long now = server.overworld().getGameTime();
 		if (snapshot.isExpired(now)) {
 			data.snapshots.remove(playerId);
 			data.setDirty();
-			return false;
+			return vanillaAdd.getAsBoolean();
 		}
 
+		ItemSignature incomingSig = ItemSignature.from(incoming, server.registryAccess());
 		boolean placedAny = false;
 		while (!incoming.isEmpty()) {
-			int targetSlot = findBestSlot(inventory, snapshot, incoming);
+			int targetSlot = findBestSlot(inventory, snapshot, incoming, incomingSig);
 			if (targetSlot == Inventory.NOT_FOUND_INDEX) {
 				break;
 			}
@@ -130,17 +149,32 @@ public final class SlotMemoryData extends SavedData {
 		}
 
 		if (placedAny) {
+			if (!incoming.isEmpty()) {
+				vanillaAdd.getAsBoolean();
+			}
 			data.setDirty();
-		}
-		return placedAny;
-	}
-
-	public boolean clear(UUID playerId) {
-		if (this.snapshots.remove(playerId) != null) {
-			this.setDirty();
 			return true;
 		}
-		return false;
+
+		int blockedEquipSlot = findBlockedEquipmentSlot(inventory, snapshot, incoming, incomingSig);
+		boolean vanillaAdded = vanillaAdd.getAsBoolean();
+		if (vanillaAdded && blockedEquipSlot != Inventory.NOT_FOUND_INDEX) {
+			snapshot.slots.remove(blockedEquipSlot);
+			if (snapshot.slots.isEmpty()) {
+				data.snapshots.remove(playerId);
+			}
+			data.setDirty();
+		}
+		return vanillaAdded;
+	}
+
+	public boolean clear(UUID playerId, long now) {
+		PlayerSnapshot removed = this.snapshots.remove(playerId);
+		if (removed == null) {
+			return false;
+		}
+		this.setDirty();
+		return !removed.isExpired(now) && !removed.slots.isEmpty();
 	}
 
 	public boolean hasActiveSnapshot(UUID playerId, long now) {
@@ -152,34 +186,36 @@ public final class SlotMemoryData extends SavedData {
 		this.snapshots.values().removeIf(s -> s.isExpired(now) || s.slots.isEmpty());
 	}
 
-	private static int findBestSlot(Inventory inventory, PlayerSnapshot snapshot, ItemStack incoming) {
+	private static int findBestSlot(Inventory inventory, PlayerSnapshot snapshot, ItemStack incoming, ItemSignature incomingSig) {
+		return findMatchingSlot(snapshot, incomingSig, slot -> canPlaceInSlot(inventory, slot, incoming, snapshot));
+	}
+
+	private static int findBlockedEquipmentSlot(Inventory inventory, PlayerSnapshot snapshot, ItemStack incoming, ItemSignature incomingSig) {
+		return findMatchingSlot(snapshot, incomingSig, slot -> isBlockedEquipmentSlot(inventory, slot, incoming));
+	}
+
+	private static int findMatchingSlot(PlayerSnapshot snapshot, ItemSignature incomingSig, IntPredicate eligible) {
 		int exactSlot = Inventory.NOT_FOUND_INDEX;
 		int plainFallback = Inventory.NOT_FOUND_INDEX;
-		int anyFallback = Inventory.NOT_FOUND_INDEX;
 
 		for (Map.Entry<Integer, ItemSignature> entry : snapshot.slots.entrySet()) {
 			int slot = entry.getKey();
 			ItemSignature sig = entry.getValue();
-			if (!sig.matchesItem(incoming) || !canPlaceInSlot(inventory, slot, incoming, snapshot)) {
+			if (!sig.matchesItem(incomingSig) || !eligible.test(slot)) {
 				continue;
 			}
-			if (sig.matchesExact(incoming)) {
+			if (sig.matchesExact(incomingSig)) {
 				if (exactSlot == Inventory.NOT_FOUND_INDEX || slotPriority(slot) < slotPriority(exactSlot)) {
 					exactSlot = slot;
 				}
-			} else if (sig.components().isEmpty()) {
+			} else if (sig.isPlain()) {
 				if (plainFallback == Inventory.NOT_FOUND_INDEX || slotPriority(slot) < slotPriority(plainFallback)) {
 					plainFallback = slot;
 				}
-			} else if (anyFallback == Inventory.NOT_FOUND_INDEX || slotPriority(slot) < slotPriority(anyFallback)) {
-				anyFallback = slot;
 			}
 		}
 
-		if (exactSlot != Inventory.NOT_FOUND_INDEX) {
-			return exactSlot;
-		}
-		return plainFallback != Inventory.NOT_FOUND_INDEX ? plainFallback : anyFallback;
+		return exactSlot != Inventory.NOT_FOUND_INDEX ? exactSlot : plainFallback;
 	}
 
 	// Prefer equipping armor/offhand first, then hotbar, then main inventory.
@@ -187,15 +223,22 @@ public final class SlotMemoryData extends SavedData {
 		return slot >= Inventory.INVENTORY_SIZE ? slot - Inventory.INVENTORY_SIZE : slot + 10;
 	}
 
-	private static boolean canPlaceInSlot(Inventory inventory, int slot, ItemStack incoming, PlayerSnapshot snapshot) {
-		if (slot == Inventory.SLOT_OFFHAND) {
-			return inventory.player.getItemBySlot(EquipmentSlot.OFFHAND).isEmpty();
+	private static boolean isBlockedEquipmentSlot(Inventory inventory, int slot, ItemStack incoming) {
+		if (slot < Inventory.INVENTORY_SIZE) {
+			return false;
 		}
+		EquipmentSlot eqSlot = Inventory.EQUIPMENT_SLOT_MAPPING.get(slot);
+		return eqSlot != null
+				&& !inventory.player.getItemBySlot(eqSlot).isEmpty()
+				&& (eqSlot == EquipmentSlot.OFFHAND || inventory.player.isEquippableInSlot(incoming, eqSlot));
+	}
+
+	private static boolean canPlaceInSlot(Inventory inventory, int slot, ItemStack incoming, PlayerSnapshot snapshot) {
 		if (slot >= Inventory.INVENTORY_SIZE) {
 			EquipmentSlot eqSlot = Inventory.EQUIPMENT_SLOT_MAPPING.get(slot);
 			return eqSlot != null
 					&& inventory.player.getItemBySlot(eqSlot).isEmpty()
-					&& inventory.player.isEquippableInSlot(incoming, eqSlot);
+					&& (eqSlot == EquipmentSlot.OFFHAND || inventory.player.isEquippableInSlot(incoming, eqSlot));
 		}
 
 		ItemStack existing = inventory.getItem(slot);
@@ -209,33 +252,22 @@ public final class SlotMemoryData extends SavedData {
 	}
 
 	private static boolean placeInSlot(Inventory inventory, int slot, ItemStack incoming, PlayerSnapshot snapshot) {
-		if (slot == Inventory.SLOT_OFFHAND) {
-			if (!inventory.player.getItemBySlot(EquipmentSlot.OFFHAND).isEmpty()) {
-				return false;
-			}
-			ItemStack toPlace = incoming.split(Math.min(incoming.getCount(), inventory.getMaxStackSize(incoming)));
-			inventory.player.setItemSlot(EquipmentSlot.OFFHAND, toPlace);
-			inventory.setChanged();
-			return true;
-		}
 		if (slot >= Inventory.INVENTORY_SIZE) {
 			EquipmentSlot eqSlot = Inventory.EQUIPMENT_SLOT_MAPPING.get(slot);
-			if (eqSlot == null
-					|| !inventory.player.getItemBySlot(eqSlot).isEmpty()
-					|| !inventory.player.isEquippableInSlot(incoming, eqSlot)) {
+			if (eqSlot == null || !inventory.player.getItemBySlot(eqSlot).isEmpty()) {
 				return false;
 			}
-			inventory.player.setItemSlot(eqSlot, incoming.split(1));
+			int take = eqSlot == EquipmentSlot.OFFHAND
+					? Math.min(incoming.getCount(), inventory.getMaxStackSize(incoming))
+					: 1;
+			inventory.player.setItemSlot(eqSlot, incoming.split(take));
 			inventory.setChanged();
 			return true;
 		}
 
 		ItemStack existing = inventory.getItem(slot);
 		if (existing.isEmpty()) {
-			ItemStack toPlace = incoming.split(Math.min(incoming.getCount(), inventory.getMaxStackSize(incoming)));
-			toPlace.setPopTime(Inventory.POP_TIME_DURATION);
-			inventory.setItem(slot, toPlace);
-			inventory.setChanged();
+			putSplit(inventory, slot, incoming);
 			return true;
 		}
 		if (ItemStack.isSameItemSameComponents(existing, incoming)) {
@@ -256,11 +288,15 @@ public final class SlotMemoryData extends SavedData {
 			return false;
 		}
 		inventory.setItem(freeSlot, existing);
+		putSplit(inventory, slot, incoming);
+		return true;
+	}
+
+	private static void putSplit(Inventory inventory, int slot, ItemStack incoming) {
 		ItemStack toPlace = incoming.split(Math.min(incoming.getCount(), inventory.getMaxStackSize(incoming)));
 		toPlace.setPopTime(Inventory.POP_TIME_DURATION);
 		inventory.setItem(slot, toPlace);
 		inventory.setChanged();
-		return true;
 	}
 
 	private static int findFreeSlotForDisplacement(Inventory inventory, int excludeSlot, PlayerSnapshot snapshot) {
@@ -282,26 +318,78 @@ public final class SlotMemoryData extends SavedData {
 		return Inventory.NOT_FOUND_INDEX;
 	}
 
-	private record ItemSignature(Holder<Item> item, DataComponentPatch components) {
+	private record ItemSignature(Identifier itemId, String componentHash) {
 		static final Codec<ItemSignature> CODEC = RecordCodecBuilder.create(instance -> instance.group(
-				Item.CODEC.fieldOf("item").forGetter(ItemSignature::item),
-				DataComponentPatch.CODEC.optionalFieldOf("components", DataComponentPatch.EMPTY).forGetter(ItemSignature::components)
+				Identifier.CODEC.fieldOf("item").forGetter(ItemSignature::itemId),
+				Codec.STRING.optionalFieldOf("hash", "").forGetter(ItemSignature::componentHash)
 		).apply(instance, ItemSignature::new));
 
-		static ItemSignature from(ItemStack stack) {
-			return new ItemSignature(
-					stack.typeHolder(),
-					stack.getComponentsPatch().forget(DataComponentType::isTransient)
-			);
+		static ItemSignature from(ItemStack stack, HolderLookup.Provider registries) {
+			Identifier itemId = BuiltInRegistries.ITEM.getKey(stack.getItem());
+			DataComponentPatch cleaned = stack.getComponentsPatch().forget(DataComponentType::isTransient);
+			String hash = cleaned.isEmpty() ? "" : hashPatch(cleaned, registries);
+			return new ItemSignature(itemId, hash);
 		}
 
-		boolean matchesExact(ItemStack stack) {
-			return this.item.value() == stack.getItem()
-					&& this.components.equals(stack.getComponentsPatch().forget(DataComponentType::isTransient));
+		boolean matchesExact(ItemSignature other) {
+			return this.itemId.equals(other.itemId) && this.componentHash.equals(other.componentHash);
 		}
 
-		boolean matchesItem(ItemStack stack) {
-			return this.item.value() == stack.getItem();
+		boolean matchesItem(ItemSignature other) {
+			return this.itemId.equals(other.itemId);
+		}
+
+		boolean isPlain() {
+			return this.componentHash.isEmpty();
+		}
+
+		private static String hashPatch(DataComponentPatch patch, HolderLookup.Provider registries) {
+			try {
+				Optional<Tag> encoded = DataComponentPatch.CODEC
+						.encodeStart(registries.createSerializationContext(NbtOps.INSTANCE), patch)
+						.result();
+				if (encoded.isEmpty()) {
+					return "";
+				}
+				MessageDigest digest = MessageDigest.getInstance("SHA-256");
+				hashTag(encoded.get(), digest);
+				return HexFormat.of().formatHex(digest.digest());
+			} catch (Exception ignored) {
+				return "";
+			}
+		}
+
+		private static void hashTag(Tag tag, MessageDigest digest) {
+			digest.update(tag.getId());
+			if (tag instanceof CompoundTag compound) {
+				List<Map.Entry<String, Tag>> entries = new ArrayList<>(compound.entrySet());
+				entries.sort(Map.Entry.comparingByKey());
+				updateInt(digest, entries.size());
+				for (Map.Entry<String, Tag> entry : entries) {
+					updateString(digest, entry.getKey());
+					hashTag(entry.getValue(), digest);
+				}
+			} else if (tag instanceof CollectionTag collection) {
+				updateInt(digest, collection.size());
+				for (Tag element : collection) {
+					hashTag(element, digest);
+				}
+			} else {
+				updateString(digest, tag.toString());
+			}
+		}
+
+		private static void updateInt(MessageDigest digest, int value) {
+			digest.update((byte) (value >>> 24));
+			digest.update((byte) (value >>> 16));
+			digest.update((byte) (value >>> 8));
+			digest.update((byte) value);
+		}
+
+		private static void updateString(MessageDigest digest, String value) {
+			byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+			updateInt(digest, bytes.length);
+			digest.update(bytes);
 		}
 	}
 

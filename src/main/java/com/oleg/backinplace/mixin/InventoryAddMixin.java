@@ -30,18 +30,19 @@ public abstract class InventoryAddMixin {
 		if (slot != Inventory.NOT_FOUND_INDEX || itemStack.isEmpty() || this.backinplace$restoring || this.player.isDeadOrDying()) {
 			return;
 		}
-		if (!(this.player.level() instanceof ServerLevel serverLevel)) {
+		if (!(this.player.level() instanceof ServerLevel serverLevel)
+				|| !SlotMemoryData.hasSnapshot(this.player.getUUID(), serverLevel)) {
 			return;
 		}
 
 		this.backinplace$restoring = true;
 		try {
-			if (SlotMemoryData.tryRestore((Inventory) (Object) this, serverLevel, itemStack)) {
-				if (!itemStack.isEmpty()) {
-					this.add(Inventory.NOT_FOUND_INDEX, itemStack);
-				}
-				cir.setReturnValue(true);
-			}
+			cir.setReturnValue(SlotMemoryData.restoreOrFallback(
+					(Inventory) (Object) this,
+					serverLevel,
+					itemStack,
+					() -> this.add(Inventory.NOT_FOUND_INDEX, itemStack)
+			));
 		} finally {
 			this.backinplace$restoring = false;
 		}

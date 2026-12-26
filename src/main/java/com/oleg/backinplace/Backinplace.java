@@ -6,12 +6,9 @@ import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public class Backinplace implements ModInitializer {
 	public static final String MOD_ID = "backinplace";
-	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
 	@Override
 	public void onInitialize() {
@@ -19,7 +16,8 @@ public class Backinplace implements ModInitializer {
 				dispatcher.register(Commands.literal(MOD_ID)
 						.then(Commands.literal("clear").executes(ctx -> {
 							ServerPlayer player = ctx.getSource().getPlayerOrException();
-							boolean cleared = SlotMemoryData.get(ctx.getSource().getServer()).clear(player.getUUID());
+							long now = ctx.getSource().getServer().overworld().getGameTime();
+							boolean cleared = SlotMemoryData.get(ctx.getSource().getServer()).clear(player.getUUID(), now);
 							ctx.getSource().sendSuccess(() -> Component.literal(
 									cleared ? "Cleared saved death slot layout." : "No active death slot layout to clear."
 							), false);
