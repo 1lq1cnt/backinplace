@@ -1,23 +1,260 @@
 package com.oleg.backinplace.gametest;
 
-import com.oleg.backinplace.Backinplace;
+import com.mojang.authlib.GameProfile;
+import com.oleg.backinplace.SlotMemoryData;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
-import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestHelper;
-import net.minecraft.resources.ResourceKey;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.enchantment.Enchantment;
+import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 public class BackinplaceGameTest {
 	@GameTest
-	public void exampleItemAndRecipeRegistered(GameTestHelper helper) {
+	public void restoresHotbarArmorOffhandAndDisplacesTrash(GameTestHelper helper) {
+		ServerLevel level = helper.getLevel();
+		UUID playerId = UUID.randomUUID();
+		Vec3 pos = helper.absoluteVec(new Vec3(0.5, 1.0, 0.5));
+
+		Player beforeDeath = createTestPlayer(level, playerId, pos);
+		beforeDeath.getInventory().setItem(0, new ItemStack(Items.DIAMOND_SWORD));
+		beforeDeath.getInventory().setItem(1, new ItemStack(Items.DIAMOND_PICKAXE));
+		beforeDeath.getInventory().setItem(8, new ItemStack(Items.COOKED_BEEF, 16));
+		beforeDeath.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+		beforeDeath.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.DIAMOND_HELMET));
+		beforeDeath.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.DIAMOND_CHESTPLATE));
+
+		List<ItemEntity> drops = killAndCollectDrops(level, beforeDeath, pos);
+		helper.assertTrue(drops.size() == 6, "Expected 6 dropped item stacks, got " + drops.size());
+
+		Player afterRespawn = createTestPlayer(level, playerId, pos);
+		// Pick up cobblestone trash first so it occupies hotbar slot 0.
+		pickupStack(level, afterRespawn, pos, new ItemStack(Items.COBBLESTONE, 12));
+		helper.assertTrue(afterRespawn.getInventory().getItem(0).is(Items.COBBLESTONE), "Trash should occupy slot 0 before loot pickup");
+
+		// Pick up death drops in reversed/scrambled order.
+		Collections.reverse(drops);
+		for (ItemEntity drop : drops) {
+			drop.setNoPickUpDelay();
+			drop.playerTouch(afterRespawn);
+		}
+
+		Inventory inv = afterRespawn.getInventory();
+		helper.assertTrue(inv.getItem(0).is(Items.DIAMOND_SWORD), "Sword must return to slot 0");
+		helper.assertTrue(inv.getItem(1).is(Items.DIAMOND_PICKAXE), "Pickaxe must return to slot 1");
+		helper.assertTrue(inv.getItem(8).is(Items.COOKED_BEEF) && inv.getItem(8).getCount() == 16, "Food must return to slot 8 with count 16");
+		helper.assertTrue(afterRespawn.getItemBySlot(EquipmentSlot.OFFHAND).is(Items.SHIELD), "Shield must return to offhand");
+		helper.assertTrue(afterRespawn.getItemBySlot(EquipmentSlot.HEAD).is(Items.DIAMOND_HELMET), "Helmet must auto-equip to head");
+		helper.assertTrue(afterRespawn.getItemBySlot(EquipmentSlot.CHEST).is(Items.DIAMOND_CHESTPLATE), "Chestplate must auto-equip to chest");
+		helper.assertTrue(countItem(inv, Items.COBBLESTONE) == 12, "Displaced cobblestone must not be lost");
+		helper.assertTrue(totalItemCount(inv) == 33, "Total item count must match strictly (expected 33, got " + totalItemCount(inv) + ")");
 		helper.assertTrue(
-				BuiltInRegistries.ITEM.containsKey(Backinplace.id("example_item")),
-				"example_item must be registered"
+				!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerId, level.getServer().overworld().getGameTime()),
+				"Snapshot must auto-clear once all remembered slots are restored"
 		);
-		boolean hasRecipe = helper.getLevel().recipeAccess()
-				.byKey(ResourceKey.create(Registries.RECIPE, Backinplace.id("example_item")))
-				.isPresent();
-		helper.assertTrue(hasRecipe, "example_item recipe must be loaded");
 		helper.succeed();
+	}
+
+	@GameTest
+	public void doesNotReplaceOccupiedArmorSlot(GameTestHelper helper) {
+		ServerLevel level = helper.getLevel();
+		UUID playerId = UUID.randomUUID();
+		Vec3 pos = helper.absoluteVec(new Vec3(0.5, 1.0, 0.5));
+
+		Player beforeDeath = createTestPlayer(level, playerId, pos);
+		beforeDeath.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.DIAMOND_HELMET));
+
+		List<ItemEntity> drops = killAndCollectDrops(level, beforeDeath, pos);
+		helper.assertTrue(drops.size() == 1, "Expected 1 dropped helmet, got " + drops.size());
+
+		Player afterRespawn = createTestPlayer(level, playerId, pos);
+		afterRespawn.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
+
+		for (ItemEntity drop : drops) {
+			drop.setNoPickUpDelay();
+			drop.playerTouch(afterRespawn);
+		}
+
+		Inventory inv = afterRespawn.getInventory();
+		helper.assertTrue(afterRespawn.getItemBySlot(EquipmentSlot.HEAD).is(Items.IRON_HELMET), "Worn iron helmet must remain equipped");
+		helper.assertTrue(countInMainInventory(inv, Items.DIAMOND_HELMET) == 1, "Picked up diamond helmet must go into regular inventory");
+		helper.assertTrue(totalItemCount(inv) == 2, "Total item count must be 2");
+		SlotMemoryData.get(level.getServer()).clear(playerId);
+		helper.succeed();
+	}
+
+	@GameTest
+	public void distinguishesEnchantedFromPlainSameItem(GameTestHelper helper) {
+		ServerLevel level = helper.getLevel();
+		UUID playerId = UUID.randomUUID();
+		Vec3 pos = helper.absoluteVec(new Vec3(0.5, 1.0, 0.5));
+		Holder<Enchantment> sharpness = level.registryAccess()
+				.lookupOrThrow(Registries.ENCHANTMENT)
+				.getOrThrow(Enchantments.SHARPNESS);
+
+		ItemStack enchantedSword = new ItemStack(Items.DIAMOND_SWORD);
+		enchantedSword.enchant(sharpness, 5);
+		ItemStack plainSword = new ItemStack(Items.DIAMOND_SWORD);
+
+		Player beforeDeath = createTestPlayer(level, playerId, pos);
+		beforeDeath.getInventory().setItem(0, enchantedSword);
+		beforeDeath.getInventory().setItem(9, plainSword);
+
+		List<ItemEntity> drops = killAndCollectDrops(level, beforeDeath, pos);
+		helper.assertTrue(drops.size() == 2, "Expected 2 dropped swords, got " + drops.size());
+
+		// Verify SavedData Codec round-trip with enchanted DataComponentPatch and disk flush.
+		RegistryOps<Tag> ops = level.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+		Tag encoded = SlotMemoryData.TYPE.codec()
+				.encodeStart(ops, SlotMemoryData.get(level.getServer()))
+				.getOrThrow();
+		SlotMemoryData reloaded = SlotMemoryData.TYPE.codec()
+				.parse(ops, encoded)
+				.getOrThrow();
+		level.getServer().getDataStorage().set(SlotMemoryData.TYPE, reloaded);
+		level.getServer().getDataStorage().saveAndJoin();
+
+		// Ensure the plain sword is picked up BEFORE the enchanted sword.
+		drops.sort((a, b) -> Boolean.compare(a.getItem().isEnchanted(), b.getItem().isEnchanted()));
+
+		Player afterRespawn = createTestPlayer(level, playerId, pos);
+		for (ItemEntity drop : drops) {
+			drop.setNoPickUpDelay();
+			drop.playerTouch(afterRespawn);
+		}
+
+		Inventory inv = afterRespawn.getInventory();
+		ItemStack slot0 = inv.getItem(0);
+		ItemStack slot9 = inv.getItem(9);
+		helper.assertTrue(
+				slot0.is(Items.DIAMOND_SWORD) && slot0.getEnchantments().getLevel(sharpness) == 5,
+				"Enchanted diamond sword must return to slot 0"
+		);
+		helper.assertTrue(
+				slot9.is(Items.DIAMOND_SWORD) && !slot9.isEnchanted(),
+				"Plain diamond sword must return to slot 9"
+		);
+		helper.assertTrue(totalItemCount(inv) == 2, "Total item count must be 2");
+		helper.succeed();
+	}
+
+	@GameTest
+	public void doesNotCaptureSnapshotWhenKeepInventoryEnabled(GameTestHelper helper) {
+		ServerLevel level = helper.getLevel();
+		UUID playerId = UUID.randomUUID();
+		Vec3 pos = helper.absoluteVec(new Vec3(0.5, 1.0, 0.5));
+		boolean previous = level.getGameRules().get(GameRules.KEEP_INVENTORY);
+
+		level.getGameRules().set(GameRules.KEEP_INVENTORY, true, level.getServer());
+		try {
+			Player player = createTestPlayer(level, playerId, pos);
+			player.getInventory().setItem(0, new ItemStack(Items.DIAMOND_SWORD));
+			player.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.DIAMOND_HELMET));
+
+			player.die(level.damageSources().genericKill());
+
+			helper.assertTrue(
+					!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerId, level.getServer().overworld().getGameTime()),
+					"No snapshot may be created when keepInventory is true"
+			);
+			helper.assertTrue(player.getInventory().getItem(0).is(Items.DIAMOND_SWORD), "Player must keep sword");
+		} finally {
+			level.getGameRules().set(GameRules.KEEP_INVENTORY, previous, level.getServer());
+		}
+		helper.succeed();
+	}
+
+	private static Player createTestPlayer(ServerLevel level, UUID uuid, Vec3 pos) {
+		Player player = new Player(level, new GameProfile(uuid, "backinplace-test")) {
+			@Override
+			public GameType gameMode() {
+				return GameType.SURVIVAL;
+			}
+
+			@Override
+			public boolean isClientAuthoritative() {
+				return false;
+			}
+		};
+		player.setPos(pos.x, pos.y, pos.z);
+		return player;
+	}
+
+	private static List<ItemEntity> killAndCollectDrops(ServerLevel level, Player player, Vec3 pos) {
+		AABB box = new AABB(pos, pos).inflate(6.0);
+		Set<UUID> beforeIds = new HashSet<>();
+		for (ItemEntity entity : level.getEntitiesOfClass(ItemEntity.class, box)) {
+			beforeIds.add(entity.getUUID());
+		}
+
+		player.die(level.damageSources().genericKill());
+
+		List<ItemEntity> spawned = new ArrayList<>();
+		for (ItemEntity entity : level.getEntitiesOfClass(ItemEntity.class, box)) {
+			if (!beforeIds.contains(entity.getUUID())) {
+				spawned.add(entity);
+			}
+		}
+		return spawned;
+	}
+
+	private static void pickupStack(ServerLevel level, Player player, Vec3 pos, ItemStack stack) {
+		ItemEntity entity = new ItemEntity(level, pos.x, pos.y, pos.z, stack);
+		entity.setNoPickUpDelay();
+		level.addFreshEntity(entity);
+		entity.playerTouch(player);
+		if (entity.isAlive()) {
+			entity.discard();
+		}
+	}
+
+	private static int countItem(Inventory inv, net.minecraft.world.item.Item item) {
+		int total = 0;
+		for (int i = 0; i <= Inventory.SLOT_OFFHAND; i++) {
+			ItemStack stack = inv.getItem(i);
+			if (stack.is(item)) {
+				total += stack.getCount();
+			}
+		}
+		return total;
+	}
+
+	private static int countInMainInventory(Inventory inv, net.minecraft.world.item.Item item) {
+		int total = 0;
+		for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
+			ItemStack stack = inv.getItem(i);
+			if (stack.is(item)) {
+				total += stack.getCount();
+			}
+		}
+		return total;
+	}
+
+	private static int totalItemCount(Inventory inv) {
+		int total = 0;
+		for (int i = 0; i <= Inventory.SLOT_OFFHAND; i++) {
+			total += inv.getItem(i).getCount();
+		}
+		return total;
 	}
 }

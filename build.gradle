@@ -93,7 +93,7 @@ publishMods {
 			projectId = cfId
 			accessToken = readToken('curseforgeToken', 'CURSEFORGE_TOKEN')
 			minecraftVersions.add(project.minecraft_version.toString())
-			clientRequired = true
+			clientRequired = false
 			serverRequired = true
 			requires('fabric-api')
 		}

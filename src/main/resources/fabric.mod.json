@@ -14,13 +14,13 @@
 		"main": [
 			"com.oleg.backinplace.Backinplace"
 		],
-		"client": [
-			"com.oleg.backinplace.client.BackinplaceClient"
-		],
 		"fabric-datagen": [
 			"com.oleg.backinplace.client.BackinplaceDataGenerator"
 		]
 	},
+	"mixins": [
+		"backinplace.mixins.json"
+	],
 	"depends": {
 		"fabricloader": ">=0.20.1",
 		"minecraft": "~26.4.1",

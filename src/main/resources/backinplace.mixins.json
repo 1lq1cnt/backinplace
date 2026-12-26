@@ -1,0 +1,12 @@
+{
+	"required": true,
+	"package": "com.oleg.backinplace.mixin",
+	"compatibilityLevel": "JAVA_25",
+	"mixins": [
+		"PlayerDropEquipmentMixin",
+		"InventoryAddMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

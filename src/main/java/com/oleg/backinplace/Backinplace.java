@@ -1,14 +1,11 @@
 package com.oleg.backinplace;
 
 import net.fabricmc.api.ModInitializer;
-import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
-import net.minecraft.core.Registry;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.core.registries.Registries;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
-import net.minecraft.resources.ResourceKey;
-import net.minecraft.world.item.CreativeModeTabs;
-import net.minecraft.world.item.Item;
+import net.minecraft.server.level.ServerPlayer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -16,20 +13,22 @@ public class Backinplace implements ModInitializer {
 	public static final String MOD_ID = "backinplace";
 	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
-	public static final Item EXAMPLE_ITEM = registerItem("example_item", new Item.Properties());
-
 	@Override
 	public void onInitialize() {
-		CreativeModeTabEvents.modifyOutputEvent(CreativeModeTabs.INGREDIENTS)
-				.register(output -> output.accept(EXAMPLE_ITEM));
+		CommandRegistrationCallback.EVENT.register((dispatcher, buildContext, selection) ->
+				dispatcher.register(Commands.literal(MOD_ID)
+						.then(Commands.literal("clear").executes(ctx -> {
+							ServerPlayer player = ctx.getSource().getPlayerOrException();
+							boolean cleared = SlotMemoryData.get(ctx.getSource().getServer()).clear(player.getUUID());
+							ctx.getSource().sendSuccess(() -> Component.literal(
+									cleared ? "Cleared saved death slot layout." : "No active death slot layout to clear."
+							), false);
+							return cleared ? 1 : 0;
+						})))
+		);
 	}
 
 	public static Identifier id(String path) {
 		return Identifier.fromNamespaceAndPath(MOD_ID, path);
-	}
-
-	private static Item registerItem(String path, Item.Properties properties) {
-		ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, id(path));
-		return Registry.register(BuiltInRegistries.ITEM, key, new Item(properties.setId(key)));
 	}
 }
