@@ -82,34 +82,311 @@ public class BackinplaceGameTest {
 	}
 
 	@GameTest
-	public void doesNotReplaceOccupiedArmorSlot(GameTestHelper helper) {
+	public void keepsBetterArmorAndUpgradesWorseArmor(GameTestHelper helper) {
 		ServerLevel level = helper.getLevel();
-		UUID playerId = UUID.randomUUID();
 		Vec3 pos = helper.absoluteVec(new Vec3(0.5, 1.0, 0.5));
+		long now = level.getServer().overworld().getGameTime();
+		Holder<Enchantment> protection = level.registryAccess()
+				.lookupOrThrow(Registries.ENCHANTMENT)
+				.getOrThrow(Enchantments.PROTECTION);
 
-		Player beforeDeath = createTestPlayer(level, playerId, pos);
-		beforeDeath.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.DIAMOND_HELMET));
+		// Direction A (no downgrade): wearing Diamond Helmet beats dropped Leather Helmet.
+		UUID playerA = UUID.randomUUID();
+		Player beforeDeathA = createTestPlayer(level, playerA, pos);
+		beforeDeathA.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.LEATHER_HELMET));
+		List<ItemEntity> dropsA = killAndCollectDrops(level, beforeDeathA, pos);
+		helper.assertTrue(dropsA.size() == 1, "Expected 1 dropped leather helmet, got " + dropsA.size());
 
-		List<ItemEntity> drops = killAndCollectDrops(level, beforeDeath, pos);
-		helper.assertTrue(drops.size() == 1, "Expected 1 dropped helmet, got " + drops.size());
+		Player afterRespawnA = createTestPlayer(level, playerA, pos);
+		afterRespawnA.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.DIAMOND_HELMET));
+		pickUpDrops(dropsA, afterRespawnA);
 
-		Player afterRespawn = createTestPlayer(level, playerId, pos);
-		afterRespawn.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
-
-		for (ItemEntity drop : drops) {
-			drop.setNoPickUpDelay();
-			drop.playerTouch(afterRespawn);
-		}
-
-		Inventory inv = afterRespawn.getInventory();
-		helper.assertTrue(afterRespawn.getItemBySlot(EquipmentSlot.HEAD).is(Items.IRON_HELMET), "Worn iron helmet must remain equipped");
-		helper.assertTrue(countInMainInventory(inv, Items.DIAMOND_HELMET) == 1, "Picked up diamond helmet must go into regular inventory");
-		helper.assertTrue(totalItemCount(inv) == 2, "Total item count must be 2");
+		Inventory invA = afterRespawnA.getInventory();
+		helper.assertTrue(afterRespawnA.getItemBySlot(EquipmentSlot.HEAD).is(Items.DIAMOND_HELMET), "Worn diamond helmet must remain equipped");
+		helper.assertTrue(countInMainInventory(invA, Items.LEATHER_HELMET) == 1, "Leather helmet must go into regular inventory");
+		helper.assertTrue(totalItemCount(invA) == 2, "Total item count for direction A must be 2");
 		helper.assertTrue(
-				!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerId, level.getServer().overworld().getGameTime()),
-				"Occupied equipment slot must be consumed once vanilla pickup succeeds"
+				!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerA, now),
+				"Direction A snapshot must auto-clear"
+		);
+
+		// Direction B (auto-upgrade): dropped Diamond Helmet replaces worn Iron Helmet.
+		UUID playerB = UUID.randomUUID();
+		Player beforeDeathB = createTestPlayer(level, playerB, pos);
+		beforeDeathB.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.DIAMOND_HELMET));
+		List<ItemEntity> dropsB = killAndCollectDrops(level, beforeDeathB, pos);
+		helper.assertTrue(dropsB.size() == 1, "Expected 1 dropped diamond helmet, got " + dropsB.size());
+
+		Player afterRespawnB = createTestPlayer(level, playerB, pos);
+		afterRespawnB.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
+		pickUpDrops(dropsB, afterRespawnB);
+
+		Inventory invB = afterRespawnB.getInventory();
+		helper.assertTrue(afterRespawnB.getItemBySlot(EquipmentSlot.HEAD).is(Items.DIAMOND_HELMET), "Dropped diamond helmet must upgrade worn iron helmet");
+		helper.assertTrue(countInMainInventory(invB, Items.IRON_HELMET) == 1, "Displaced iron helmet must move into regular inventory");
+		helper.assertTrue(totalItemCount(invB) == 2, "Total item count for direction B must be 2");
+		helper.assertTrue(
+				!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerB, now),
+				"Direction B snapshot must auto-clear"
+		);
+
+		// Direction C (enchantment upgrade on same armor): Protection IV Diamond Helmet replaces plain Diamond Helmet.
+		UUID playerC = UUID.randomUUID();
+		ItemStack protDiamondHelmet = new ItemStack(Items.DIAMOND_HELMET);
+		protDiamondHelmet.enchant(protection, 4);
+		Player beforeDeathC = createTestPlayer(level, playerC, pos);
+		beforeDeathC.setItemSlot(EquipmentSlot.HEAD, protDiamondHelmet);
+		List<ItemEntity> dropsC = killAndCollectDrops(level, beforeDeathC, pos);
+		helper.assertTrue(dropsC.size() == 1, "Expected 1 dropped Protection IV diamond helmet, got " + dropsC.size());
+
+		Player afterRespawnC = createTestPlayer(level, playerC, pos);
+		afterRespawnC.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.DIAMOND_HELMET));
+		pickUpDrops(dropsC, afterRespawnC);
+
+		Inventory invC = afterRespawnC.getInventory();
+		ItemStack headC = afterRespawnC.getItemBySlot(EquipmentSlot.HEAD);
+		helper.assertTrue(
+				headC.is(Items.DIAMOND_HELMET) && headC.getEnchantments().getLevel(protection) == 4,
+				"Protection IV diamond helmet must upgrade plain diamond helmet"
+		);
+		helper.assertTrue(countInMainInventory(invC, Items.DIAMOND_HELMET) == 1, "Displaced plain diamond helmet must move into regular inventory");
+		helper.assertTrue(totalItemCount(invC) == 2, "Total item count for direction C must be 2");
+		helper.assertTrue(
+				!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerC, now),
+				"Direction C snapshot must auto-clear"
 		);
 		helper.succeed();
+	}
+
+	@GameTest
+	public void armorUpgradeRespectsBindingElytraEnchantmentsAndFullInventory(GameTestHelper helper) {
+		ServerLevel level = helper.getLevel();
+		Vec3 pos = helper.absoluteVec(new Vec3(0.5, 1.0, 0.5));
+		long now = level.getServer().overworld().getGameTime();
+		var enchantments = level.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+		Holder<Enchantment> binding = enchantments.getOrThrow(Enchantments.BINDING_CURSE);
+		Holder<Enchantment> protection = enchantments.getOrThrow(Enchantments.PROTECTION);
+
+		// Curse of Binding: must not swap off bound leather helmet.
+		UUID playerBinding = UUID.randomUUID();
+		Player beforeBinding = createTestPlayer(level, playerBinding, pos);
+		beforeBinding.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.DIAMOND_HELMET));
+		List<ItemEntity> dropsBinding = killAndCollectDrops(level, beforeBinding, pos);
+		helper.assertTrue(dropsBinding.size() == 1, "Expected 1 dropped diamond helmet for binding test, got " + dropsBinding.size());
+
+		ItemStack boundLeather = new ItemStack(Items.LEATHER_HELMET);
+		boundLeather.enchant(binding, 1);
+		Player afterBinding = createTestPlayer(level, playerBinding, pos);
+		afterBinding.setItemSlot(EquipmentSlot.HEAD, boundLeather);
+		pickUpDrops(dropsBinding, afterBinding);
+
+		Inventory invBinding = afterBinding.getInventory();
+		helper.assertTrue(
+				afterBinding.getItemBySlot(EquipmentSlot.HEAD).is(Items.LEATHER_HELMET)
+						&& afterBinding.getItemBySlot(EquipmentSlot.HEAD).getEnchantments().getLevel(binding) == 1,
+				"Curse of Binding leather helmet must remain equipped"
+		);
+		helper.assertTrue(countInMainInventory(invBinding, Items.DIAMOND_HELMET) == 1, "Diamond helmet must go into regular inventory for binding test");
+		helper.assertTrue(totalItemCount(invBinding) == 2, "Total item count for binding test must be 2");
+		helper.assertTrue(
+				!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerBinding, now),
+				"Binding test snapshot must auto-clear"
+		);
+
+		// Elytra: must not swap off worn Elytra.
+		UUID playerElytra = UUID.randomUUID();
+		Player beforeElytra = createTestPlayer(level, playerElytra, pos);
+		beforeElytra.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.DIAMOND_CHESTPLATE));
+		List<ItemEntity> dropsElytra = killAndCollectDrops(level, beforeElytra, pos);
+		helper.assertTrue(dropsElytra.size() == 1, "Expected 1 dropped diamond chestplate for elytra test, got " + dropsElytra.size());
+
+		Player afterElytra = createTestPlayer(level, playerElytra, pos);
+		afterElytra.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.ELYTRA));
+		pickUpDrops(dropsElytra, afterElytra);
+
+		Inventory invElytra = afterElytra.getInventory();
+		helper.assertTrue(afterElytra.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA), "Worn elytra must remain equipped");
+		helper.assertTrue(countInMainInventory(invElytra, Items.DIAMOND_CHESTPLATE) == 1, "Diamond chestplate must go into regular inventory for elytra test");
+		helper.assertTrue(totalItemCount(invElytra) == 2, "Total item count for elytra test must be 2");
+		helper.assertTrue(
+				!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerElytra, now),
+				"Elytra test snapshot must auto-clear"
+		);
+
+		// Enchantment protection: plain Diamond Helmet must not replace Protection IV Leather Helmet.
+		UUID playerEnch = UUID.randomUUID();
+		Player beforeEnch = createTestPlayer(level, playerEnch, pos);
+		beforeEnch.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.DIAMOND_HELMET));
+		List<ItemEntity> dropsEnch = killAndCollectDrops(level, beforeEnch, pos);
+		helper.assertTrue(dropsEnch.size() == 1, "Expected 1 dropped plain diamond helmet for enchant test, got " + dropsEnch.size());
+
+		ItemStack protLeather = new ItemStack(Items.LEATHER_HELMET);
+		protLeather.enchant(protection, 4);
+		Player afterEnch = createTestPlayer(level, playerEnch, pos);
+		afterEnch.setItemSlot(EquipmentSlot.HEAD, protLeather);
+		pickUpDrops(dropsEnch, afterEnch);
+
+		Inventory invEnch = afterEnch.getInventory();
+		helper.assertTrue(
+				afterEnch.getItemBySlot(EquipmentSlot.HEAD).is(Items.LEATHER_HELMET)
+						&& afterEnch.getItemBySlot(EquipmentSlot.HEAD).getEnchantments().getLevel(protection) == 4,
+				"Protection IV leather helmet must remain equipped"
+		);
+		helper.assertTrue(countInMainInventory(invEnch, Items.DIAMOND_HELMET) == 1, "Plain diamond helmet must go into regular inventory for enchant test");
+		helper.assertTrue(totalItemCount(invEnch) == 2, "Total item count for enchant test must be 2");
+		helper.assertTrue(
+				!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerEnch, now),
+				"Enchant test snapshot must auto-clear"
+		);
+
+		// Full inventory guard: cannot swap when no slot is free to receive worn helmet.
+		UUID playerFull = UUID.randomUUID();
+		Player beforeFull = createTestPlayer(level, playerFull, pos);
+		beforeFull.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.DIAMOND_HELMET));
+		List<ItemEntity> dropsFull = killAndCollectDrops(level, beforeFull, pos);
+		helper.assertTrue(dropsFull.size() == 1, "Expected 1 dropped diamond helmet for full inventory test, got " + dropsFull.size());
+		ItemEntity dropFull = dropsFull.getFirst();
+
+		Player afterFull = createTestPlayer(level, playerFull, pos);
+		afterFull.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.LEATHER_HELMET));
+		Inventory invFull = afterFull.getInventory();
+		for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
+			invFull.setItem(i, new ItemStack(Items.COBBLESTONE, 1));
+		}
+
+		dropFull.setNoPickUpDelay();
+		dropFull.playerTouch(afterFull);
+
+		helper.assertTrue(afterFull.getItemBySlot(EquipmentSlot.HEAD).is(Items.LEATHER_HELMET), "Worn leather helmet must remain equipped when inventory is full");
+		helper.assertTrue(
+				dropFull.isAlive() && dropFull.getItem().is(Items.DIAMOND_HELMET) && dropFull.getItem().getCount() == 1,
+				"Dropped diamond helmet must remain alive on the ground with count 1"
+		);
+		helper.assertTrue(totalItemCount(invFull) == 37, "Inventory must hold 36 cobble + 1 worn leather helmet (got " + totalItemCount(invFull) + ")");
+		helper.assertTrue(
+				SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerFull, now),
+				"Snapshot must remain active when armor swap fails due to full inventory"
+		);
+		dropFull.discard();
+		SlotMemoryData.get(level.getServer()).clear(playerFull, now);
+		helper.succeed();
+	}
+
+	@GameTest
+	public void doesNotDowngradeBetterToolsAndWeapons(GameTestHelper helper) {
+		ServerLevel level = helper.getLevel();
+		Vec3 pos = helper.absoluteVec(new Vec3(0.5, 1.0, 0.5));
+		long now = level.getServer().overworld().getGameTime();
+		var enchantments = level.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+		Holder<Enchantment> sharpness = enchantments.getOrThrow(Enchantments.SHARPNESS);
+		Holder<Enchantment> power = enchantments.getOrThrow(Enchantments.POWER);
+
+		// Upgrade kept (sword + pickaxe).
+		UUID playerA = UUID.randomUUID();
+		Player beforeA = createTestPlayer(level, playerA, pos);
+		beforeA.getInventory().setItem(0, new ItemStack(Items.STONE_SWORD));
+		beforeA.getInventory().setItem(1, new ItemStack(Items.STONE_PICKAXE));
+		List<ItemEntity> dropsA = killAndCollectDrops(level, beforeA, pos);
+		helper.assertTrue(dropsA.size() == 2, "Expected 2 dropped stone tools, got " + dropsA.size());
+
+		Player afterA = createTestPlayer(level, playerA, pos);
+		afterA.getInventory().setItem(0, new ItemStack(Items.IRON_SWORD));
+		afterA.getInventory().setItem(1, new ItemStack(Items.IRON_PICKAXE));
+		pickUpDrops(dropsA, afterA);
+
+		Inventory invA = afterA.getInventory();
+		helper.assertTrue(invA.getItem(0).is(Items.IRON_SWORD), "Iron sword must stay in slot 0");
+		helper.assertTrue(invA.getItem(1).is(Items.IRON_PICKAXE), "Iron pickaxe must stay in slot 1");
+		helper.assertTrue(countInMainInventory(invA, Items.STONE_SWORD) == 1, "Stone sword must land in regular inventory");
+		helper.assertTrue(countInMainInventory(invA, Items.STONE_PICKAXE) == 1, "Stone pickaxe must land in regular inventory");
+		helper.assertTrue(totalItemCount(invA) == 4, "Total item count for tool upgrade test must be 4");
+		helper.assertTrue(!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerA, now), "Tool upgrade snapshot must auto-clear");
+
+		// Cross-type still restores: Diamond Pickaxe replaces Iron Sword in slot 0.
+		UUID playerB = UUID.randomUUID();
+		Player beforeB = createTestPlayer(level, playerB, pos);
+		beforeB.getInventory().setItem(0, new ItemStack(Items.DIAMOND_PICKAXE));
+		List<ItemEntity> dropsB = killAndCollectDrops(level, beforeB, pos);
+		helper.assertTrue(dropsB.size() == 1, "Expected 1 dropped diamond pickaxe, got " + dropsB.size());
+
+		Player afterB = createTestPlayer(level, playerB, pos);
+		afterB.getInventory().setItem(0, new ItemStack(Items.IRON_SWORD));
+		pickUpDrops(dropsB, afterB);
+
+		Inventory invB = afterB.getInventory();
+		helper.assertTrue(invB.getItem(0).is(Items.DIAMOND_PICKAXE), "Diamond pickaxe must return to slot 0");
+		helper.assertTrue(countInMainInventory(invB, Items.IRON_SWORD) == 1, "Iron sword must be displaced to a free slot");
+		helper.assertTrue(totalItemCount(invB) == 2, "Total item count for cross-type test must be 2");
+		helper.assertTrue(!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerB, now), "Cross-type snapshot must auto-clear");
+
+		// Enchanted death item still restores over plain higher-tier.
+		UUID playerC = UUID.randomUUID();
+		ItemStack sharpStoneSword = new ItemStack(Items.STONE_SWORD);
+		sharpStoneSword.enchant(sharpness, 2);
+		Player beforeC = createTestPlayer(level, playerC, pos);
+		beforeC.getInventory().setItem(0, sharpStoneSword);
+		List<ItemEntity> dropsC = killAndCollectDrops(level, beforeC, pos);
+		helper.assertTrue(dropsC.size() == 1, "Expected 1 dropped Sharpness II stone sword, got " + dropsC.size());
+
+		Player afterC = createTestPlayer(level, playerC, pos);
+		afterC.getInventory().setItem(0, new ItemStack(Items.IRON_SWORD));
+		pickUpDrops(dropsC, afterC);
+
+		Inventory invC = afterC.getInventory();
+		helper.assertTrue(
+				invC.getItem(0).is(Items.STONE_SWORD) && invC.getItem(0).getEnchantments().getLevel(sharpness) == 2,
+				"Sharpness II stone sword must return to slot 0"
+		);
+		helper.assertTrue(countInMainInventory(invC, Items.IRON_SWORD) == 1, "Plain iron sword must be displaced to a free slot");
+		helper.assertTrue(totalItemCount(invC) == 2, "Total item count for enchanted death item test must be 2");
+		helper.assertTrue(!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerC, now), "Enchanted death item snapshot must auto-clear");
+
+		// Gold pickaxe does NOT block Iron pickaxe.
+		UUID playerD = UUID.randomUUID();
+		Player beforeD = createTestPlayer(level, playerD, pos);
+		beforeD.getInventory().setItem(0, new ItemStack(Items.IRON_PICKAXE));
+		List<ItemEntity> dropsD = killAndCollectDrops(level, beforeD, pos);
+		helper.assertTrue(dropsD.size() == 1, "Expected 1 dropped iron pickaxe, got " + dropsD.size());
+
+		Player afterD = createTestPlayer(level, playerD, pos);
+		afterD.getInventory().setItem(0, new ItemStack(Items.GOLDEN_PICKAXE));
+		pickUpDrops(dropsD, afterD);
+
+		Inventory invD = afterD.getInventory();
+		helper.assertTrue(invD.getItem(0).is(Items.IRON_PICKAXE), "Iron pickaxe must return to slot 0 over golden pickaxe");
+		helper.assertTrue(countInMainInventory(invD, Items.GOLDEN_PICKAXE) == 1, "Golden pickaxe must be displaced to a free slot");
+		helper.assertTrue(totalItemCount(invD) == 2, "Total item count for gold pickaxe test must be 2");
+		helper.assertTrue(!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerD, now), "Gold pickaxe snapshot must auto-clear");
+
+		// Same-item better enchant stays: Power V Bow stays over plain Bow.
+		UUID playerE = UUID.randomUUID();
+		Player beforeE = createTestPlayer(level, playerE, pos);
+		beforeE.getInventory().setItem(2, new ItemStack(Items.BOW));
+		List<ItemEntity> dropsE = killAndCollectDrops(level, beforeE, pos);
+		helper.assertTrue(dropsE.size() == 1, "Expected 1 dropped plain bow, got " + dropsE.size());
+
+		ItemStack powerBow = new ItemStack(Items.BOW);
+		powerBow.enchant(power, 5);
+		Player afterE = createTestPlayer(level, playerE, pos);
+		afterE.getInventory().setItem(2, powerBow);
+		pickUpDrops(dropsE, afterE);
+
+		Inventory invE = afterE.getInventory();
+		helper.assertTrue(
+				invE.getItem(2).is(Items.BOW) && invE.getItem(2).getEnchantments().getLevel(power) == 5,
+				"Power V bow must stay in slot 2"
+		);
+		helper.assertTrue(countInMainInventory(invE, Items.BOW) == 2, "Plain bow must go into regular inventory alongside Power V bow");
+		helper.assertTrue(totalItemCount(invE) == 2, "Total item count for bow test must be 2");
+		helper.assertTrue(!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerE, now), "Bow snapshot must auto-clear");
+		helper.succeed();
+	}
+
+	private static void pickUpDrops(List<ItemEntity> drops, Player player) {
+		for (ItemEntity drop : drops) {
+			drop.setNoPickUpDelay();
+			drop.playerTouch(player);
+		}
 	}
 
 	@GameTest

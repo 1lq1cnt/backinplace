@@ -12,10 +12,11 @@ Stop spending half a minute manually rearranging your hotbar, shield, and armor 
   - Restores hotbar (`0–8`), main inventory (`9–35`), armor slots, and offhand.
   - Matches exact item components first (enchantments, custom names, damage), then falls back to item type (food, torches, blocks).
   - Safely moves temporary items (like picked-up cobblestone) to a free slot when your original slot's item arrives — never losing or duplicating items.
-- **Safe armor & offhand handling:** Auto-equips into empty armor/offhand slots using standard Minecraft `EquipmentSlot` compatibility (supports modded armor and elytra). Never unequips or replaces gear you are already wearing.
+  - Never downgrades strictly better tools or weapons already in your hotbar/inventory.
+- **Safe armor & offhand handling:** Auto-equips into empty armor/offhand slots using standard Minecraft `EquipmentSlot` compatibility (supports modded armor and elytra). Upgrades occupied armor slots only when the recovered armor is strictly better (respecting Curse of Binding, elytra/special items, enchantments, and available inventory space).
 - **Survives relogs & dimension changes:** Snapshots are stored per-player UUID in world `SavedData` for a 10-minute recovery window and automatically clear once restored or expired.
 - **Respects `keepInventory`:** Does nothing when `keep_inventory` is enabled.
-- **Anti-dupe by design:** Stores only lightweight item signatures (item ID + data component patch), never serialized `ItemStack` copies.
+- **Anti-dupe by design:** Stores only lightweight item signatures (item ID + SHA-256 hash of non-transient data component patch), never serialized `ItemStack` copies.
 - **Optional cleanup command:** Run `/backinplace clear` anytime to discard your active death snapshot.
 
 ## Categories

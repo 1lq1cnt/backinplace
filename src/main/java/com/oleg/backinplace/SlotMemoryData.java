@@ -156,10 +156,10 @@ public final class SlotMemoryData extends SavedData {
 			return true;
 		}
 
-		int blockedEquipSlot = findBlockedEquipmentSlot(inventory, snapshot, incoming, incomingSig);
+		int blockedSlot = findBlockedSlot(inventory, snapshot, incoming, incomingSig);
 		boolean vanillaAdded = vanillaAdd.getAsBoolean();
-		if (vanillaAdded && blockedEquipSlot != Inventory.NOT_FOUND_INDEX) {
-			snapshot.slots.remove(blockedEquipSlot);
+		if (vanillaAdded && blockedSlot != Inventory.NOT_FOUND_INDEX) {
+			snapshot.slots.remove(blockedSlot);
 			if (snapshot.slots.isEmpty()) {
 				data.snapshots.remove(playerId);
 			}
@@ -190,8 +190,8 @@ public final class SlotMemoryData extends SavedData {
 		return findMatchingSlot(snapshot, incomingSig, slot -> canPlaceInSlot(inventory, slot, incoming, snapshot));
 	}
 
-	private static int findBlockedEquipmentSlot(Inventory inventory, PlayerSnapshot snapshot, ItemStack incoming, ItemSignature incomingSig) {
-		return findMatchingSlot(snapshot, incomingSig, slot -> isBlockedEquipmentSlot(inventory, slot, incoming));
+	private static int findBlockedSlot(Inventory inventory, PlayerSnapshot snapshot, ItemStack incoming, ItemSignature incomingSig) {
+		return findMatchingSlot(snapshot, incomingSig, slot -> isBlockedSlot(inventory, slot, incoming));
 	}
 
 	private static int findMatchingSlot(PlayerSnapshot snapshot, ItemSignature incomingSig, IntPredicate eligible) {
@@ -223,22 +223,38 @@ public final class SlotMemoryData extends SavedData {
 		return slot >= Inventory.INVENTORY_SIZE ? slot - Inventory.INVENTORY_SIZE : slot + 10;
 	}
 
-	private static boolean isBlockedEquipmentSlot(Inventory inventory, int slot, ItemStack incoming) {
-		if (slot < Inventory.INVENTORY_SIZE) {
-			return false;
+	private static boolean canUpgradeArmor(Inventory inventory, EquipmentSlot eqSlot, ItemStack incoming, ItemStack worn, PlayerSnapshot snapshot) {
+		return eqSlot.isArmor()
+				&& inventory.player.isEquippableInSlot(incoming, eqSlot)
+				&& (inventory.player.isCreative() || !EnchantmentHelper.has(worn, EnchantmentEffectComponents.PREVENT_ARMOR_CHANGE))
+				&& GearComparison.isStrictlyBetterArmor(incoming, worn, eqSlot)
+				&& findFreeSlotForDisplacement(inventory, Inventory.NOT_FOUND_INDEX, snapshot) != Inventory.NOT_FOUND_INDEX;
+	}
+
+	private static boolean isBlockedSlot(Inventory inventory, int slot, ItemStack incoming) {
+		if (slot >= Inventory.INVENTORY_SIZE) {
+			EquipmentSlot eqSlot = Inventory.EQUIPMENT_SLOT_MAPPING.get(slot);
+			return eqSlot != null
+					&& !inventory.player.getItemBySlot(eqSlot).isEmpty()
+					&& (eqSlot == EquipmentSlot.OFFHAND || inventory.player.isEquippableInSlot(incoming, eqSlot));
 		}
-		EquipmentSlot eqSlot = Inventory.EQUIPMENT_SLOT_MAPPING.get(slot);
-		return eqSlot != null
-				&& !inventory.player.getItemBySlot(eqSlot).isEmpty()
-				&& (eqSlot == EquipmentSlot.OFFHAND || inventory.player.isEquippableInSlot(incoming, eqSlot));
+		ItemStack existing = inventory.getItem(slot);
+		return !existing.isEmpty()
+				&& !ItemStack.isSameItemSameComponents(existing, incoming)
+				&& GearComparison.isStrictlyBetterSlotItem(existing, incoming);
 	}
 
 	private static boolean canPlaceInSlot(Inventory inventory, int slot, ItemStack incoming, PlayerSnapshot snapshot) {
 		if (slot >= Inventory.INVENTORY_SIZE) {
 			EquipmentSlot eqSlot = Inventory.EQUIPMENT_SLOT_MAPPING.get(slot);
-			return eqSlot != null
-					&& inventory.player.getItemBySlot(eqSlot).isEmpty()
-					&& (eqSlot == EquipmentSlot.OFFHAND || inventory.player.isEquippableInSlot(incoming, eqSlot));
+			if (eqSlot == null) {
+				return false;
+			}
+			ItemStack worn = inventory.player.getItemBySlot(eqSlot);
+			if (worn.isEmpty()) {
+				return eqSlot == EquipmentSlot.OFFHAND || inventory.player.isEquippableInSlot(incoming, eqSlot);
+			}
+			return canUpgradeArmor(inventory, eqSlot, incoming, worn, snapshot);
 		}
 
 		ItemStack existing = inventory.getItem(slot);
@@ -248,19 +264,37 @@ public final class SlotMemoryData extends SavedData {
 		if (ItemStack.isSameItemSameComponents(existing, incoming)) {
 			return existing.isStackable() && existing.getCount() < inventory.getMaxStackSize(existing);
 		}
+		if (GearComparison.isStrictlyBetterSlotItem(existing, incoming)) {
+			return false;
+		}
 		return findFreeSlotForDisplacement(inventory, slot, snapshot) != Inventory.NOT_FOUND_INDEX;
 	}
 
 	private static boolean placeInSlot(Inventory inventory, int slot, ItemStack incoming, PlayerSnapshot snapshot) {
 		if (slot >= Inventory.INVENTORY_SIZE) {
 			EquipmentSlot eqSlot = Inventory.EQUIPMENT_SLOT_MAPPING.get(slot);
-			if (eqSlot == null || !inventory.player.getItemBySlot(eqSlot).isEmpty()) {
+			if (eqSlot == null) {
 				return false;
 			}
-			int take = eqSlot == EquipmentSlot.OFFHAND
-					? Math.min(incoming.getCount(), inventory.getMaxStackSize(incoming))
-					: 1;
-			inventory.player.setItemSlot(eqSlot, incoming.split(take));
+			ItemStack worn = inventory.player.getItemBySlot(eqSlot);
+			if (worn.isEmpty()) {
+				int take = eqSlot == EquipmentSlot.OFFHAND
+						? Math.min(incoming.getCount(), inventory.getMaxStackSize(incoming))
+						: 1;
+				inventory.player.setItemSlot(eqSlot, incoming.split(take));
+				inventory.setChanged();
+				return true;
+			}
+			if (!canUpgradeArmor(inventory, eqSlot, incoming, worn, snapshot)) {
+				return false;
+			}
+			int freeSlot = findFreeSlotForDisplacement(inventory, Inventory.NOT_FOUND_INDEX, snapshot);
+			if (freeSlot == Inventory.NOT_FOUND_INDEX) {
+				return false;
+			}
+			ItemStack oldWorn = worn.copy();
+			inventory.player.setItemSlot(eqSlot, incoming.split(1));
+			inventory.setItem(freeSlot, oldWorn);
 			inventory.setChanged();
 			return true;
 		}
@@ -281,6 +315,9 @@ public final class SlotMemoryData extends SavedData {
 			incoming.shrink(toAdd);
 			inventory.setChanged();
 			return true;
+		}
+		if (GearComparison.isStrictlyBetterSlotItem(existing, incoming)) {
+			return false;
 		}
 
 		int freeSlot = findFreeSlotForDisplacement(inventory, slot, snapshot);
