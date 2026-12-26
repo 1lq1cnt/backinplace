@@ -1,0 +1,30 @@
+{
+	"schemaVersion": 1,
+	"id": "backinplace",
+	"version": "${version}",
+	"name": "Back in Place",
+	"description": "Pick up your death loot and watch every tool, weapon, shield, and armor piece snap right back into its original slot.",
+	"authors": [
+		"Oleg"
+	],
+	"license": "MIT",
+	"icon": "assets/backinplace/icon.png",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"com.oleg.backinplace.Backinplace"
+		],
+		"client": [
+			"com.oleg.backinplace.client.BackinplaceClient"
+		],
+		"fabric-datagen": [
+			"com.oleg.backinplace.client.BackinplaceDataGenerator"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.4.1",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

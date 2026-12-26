@@ -1,0 +1,15 @@
+{
+	"schemaVersion": 1,
+	"id": "backinplace-test",
+	"version": "1.0.0",
+	"name": "Back in Place Tests",
+	"environment": "*",
+	"entrypoints": {
+		"fabric-gametest": [
+			"com.oleg.backinplace.gametest.BackinplaceGameTest"
+		]
+	},
+	"depends": {
+		"backinplace": "*"
+	}
+}
