@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
+import net.minecraft.commands.ParseContext;
 import net.minecraft.core.Holder;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.component.DataComponents;
@@ -382,13 +383,6 @@ public class BackinplaceGameTest {
 		helper.succeed();
 	}
 
-	private static void pickUpDrops(List<ItemEntity> drops, Player player) {
-		for (ItemEntity drop : drops) {
-			drop.setNoPickUpDelay();
-			drop.playerTouch(player);
-		}
-	}
-
 	@GameTest
 	public void distinguishesEnchantedFromPlainSameItem(GameTestHelper helper) {
 		ServerLevel level = helper.getLevel();
@@ -637,6 +631,143 @@ public class BackinplaceGameTest {
 		helper.assertTrue(invB.getItem(8).isEmpty(), "Expired snapshot must not restore to slot 8");
 		helper.assertTrue(!SlotMemoryData.hasSnapshot(playerB, level), "Expired snapshot must be auto-cleaned on pickup");
 		helper.succeed();
+	}
+
+	@GameTest
+	public void cursedCandidateDoesNotBlockOrUpgrade(GameTestHelper helper) {
+		ServerLevel level = helper.getLevel();
+		Vec3 pos = helper.absoluteVec(new Vec3(0.5, 1.0, 0.5));
+		long now = level.getServer().overworld().getGameTime();
+		var enchantments = level.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+		Holder<Enchantment> vanishing = enchantments.getOrThrow(Enchantments.VANISHING_CURSE);
+		Holder<Enchantment> binding = enchantments.getOrThrow(Enchantments.BINDING_CURSE);
+
+		// Cursed iron sword must not block plain stone sword from returning to slot 0.
+		UUID playerA = UUID.randomUUID();
+		Player beforeA = createTestPlayer(level, playerA, pos);
+		beforeA.getInventory().setItem(0, new ItemStack(Items.STONE_SWORD));
+		List<ItemEntity> dropsA = killAndCollectDrops(level, beforeA, pos);
+		helper.assertTrue(dropsA.size() == 1, "Expected 1 dropped stone sword, got " + dropsA.size());
+
+		ItemStack cursedIronSword = new ItemStack(Items.IRON_SWORD);
+		cursedIronSword.enchant(vanishing, 1);
+		Player afterA = createTestPlayer(level, playerA, pos);
+		afterA.getInventory().setItem(0, cursedIronSword);
+		pickUpDrops(dropsA, afterA);
+
+		Inventory invA = afterA.getInventory();
+		helper.assertTrue(invA.getItem(0).is(Items.STONE_SWORD), "Stone sword must return to slot 0 over cursed iron sword");
+		helper.assertTrue(countInMainInventory(invA, Items.IRON_SWORD) == 1, "Cursed iron sword must be displaced to inventory");
+		helper.assertTrue(totalItemCount(invA) == 2, "Total item count for cursed weapon test must be 2");
+		helper.assertTrue(!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerA, now), "Cursed weapon snapshot must auto-clear");
+
+		// Cursed diamond helmet must not upgrade worn plain iron helmet.
+		UUID playerB = UUID.randomUUID();
+		ItemStack cursedDiamondHelmet = new ItemStack(Items.DIAMOND_HELMET);
+		cursedDiamondHelmet.enchant(binding, 1);
+		Player beforeB = createTestPlayer(level, playerB, pos);
+		beforeB.setItemSlot(EquipmentSlot.HEAD, cursedDiamondHelmet);
+		List<ItemEntity> dropsB = killAndCollectDrops(level, beforeB, pos);
+		helper.assertTrue(dropsB.size() == 1, "Expected 1 dropped cursed diamond helmet, got " + dropsB.size());
+
+		Player afterB = createTestPlayer(level, playerB, pos);
+		afterB.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
+		pickUpDrops(dropsB, afterB);
+
+		Inventory invB = afterB.getInventory();
+		helper.assertTrue(afterB.getItemBySlot(EquipmentSlot.HEAD).is(Items.IRON_HELMET), "Plain iron helmet must stay equipped over cursed diamond helmet");
+		helper.assertTrue(countInMainInventory(invB, Items.DIAMOND_HELMET) == 1, "Cursed diamond helmet must go into regular inventory");
+		helper.assertTrue(totalItemCount(invB) == 2, "Total item count for cursed armor test must be 2");
+		helper.assertTrue(!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerB, now), "Cursed armor snapshot must auto-clear");
+		helper.succeed();
+	}
+
+	@GameTest
+	public void blockedSlotFallsBackToSecondarySlotAndIdenticalFullSlotConsumes(GameTestHelper helper) {
+		ServerLevel level = helper.getLevel();
+		Vec3 pos = helper.absoluteVec(new Vec3(0.5, 1.0, 0.5));
+		long now = level.getServer().overworld().getGameTime();
+
+		// Slot 0 blocked by iron sword -> stone sword falls back to remembered slot 9.
+		UUID playerA = UUID.randomUUID();
+		Player beforeA = createTestPlayer(level, playerA, pos);
+		beforeA.getInventory().setItem(0, new ItemStack(Items.STONE_SWORD));
+		beforeA.getInventory().setItem(9, new ItemStack(Items.STONE_SWORD));
+		List<ItemEntity> dropsA = killAndCollectDrops(level, beforeA, pos);
+		helper.assertTrue(dropsA.size() == 2, "Expected 2 dropped stone swords, got " + dropsA.size());
+
+		Player afterA = createTestPlayer(level, playerA, pos);
+		afterA.getInventory().setItem(0, new ItemStack(Items.IRON_SWORD));
+		pickUpDrops(dropsA, afterA);
+
+		Inventory invA = afterA.getInventory();
+		helper.assertTrue(invA.getItem(0).is(Items.IRON_SWORD), "Iron sword must remain in slot 0");
+		helper.assertTrue(invA.getItem(9).is(Items.STONE_SWORD), "Stone sword must restore into secondary remembered slot 9");
+		helper.assertTrue(countInMainInventory(invA, Items.STONE_SWORD) == 2, "Both stone swords must be present");
+		helper.assertTrue(totalItemCount(invA) == 3, "Total item count for fallback test must be 3");
+		helper.assertTrue(!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerA, now), "Fallback snapshot must auto-clear");
+
+		// Identical unstackable item already in slot 0 -> consumes snapshot slot on pickup.
+		UUID playerB = UUID.randomUUID();
+		Player beforeB = createTestPlayer(level, playerB, pos);
+		beforeB.getInventory().setItem(0, new ItemStack(Items.DIAMOND_SWORD));
+		List<ItemEntity> dropsB = killAndCollectDrops(level, beforeB, pos);
+		helper.assertTrue(dropsB.size() == 1, "Expected 1 dropped diamond sword, got " + dropsB.size());
+
+		Player afterB = createTestPlayer(level, playerB, pos);
+		afterB.getInventory().setItem(0, new ItemStack(Items.DIAMOND_SWORD));
+		pickUpDrops(dropsB, afterB);
+
+		Inventory invB = afterB.getInventory();
+		helper.assertTrue(countInMainInventory(invB, Items.DIAMOND_SWORD) == 2, "Both identical diamond swords must be kept");
+		helper.assertTrue(totalItemCount(invB) == 2, "Total item count for identical slot test must be 2");
+		helper.assertTrue(!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerB, now), "Identical unstackable slot must be consumed from snapshot");
+		helper.succeed();
+	}
+
+	@GameTest
+	public void stackedEquippableArmorAndClearCommandWorkCleanly(GameTestHelper helper) {
+		ServerLevel level = helper.getLevel();
+		Vec3 pos = helper.absoluteVec(new Vec3(0.5, 1.0, 0.5));
+		long now = level.getServer().overworld().getGameTime();
+
+		UUID playerId = UUID.randomUUID();
+		Player beforeDeath = createTestPlayer(level, playerId, pos);
+		beforeDeath.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.CARVED_PUMPKIN));
+		List<ItemEntity> drops = killAndCollectDrops(level, beforeDeath, pos);
+		helper.assertTrue(drops.size() == 1, "Expected 1 dropped carved pumpkin, got " + drops.size());
+		for (ItemEntity drop : drops) {
+			drop.discard();
+		}
+
+		Player afterRespawn = createTestPlayer(level, playerId, pos);
+		pickupStack(level, afterRespawn, pos, new ItemStack(Items.CARVED_PUMPKIN, 3));
+
+		Inventory inv = afterRespawn.getInventory();
+		helper.assertTrue(afterRespawn.getItemBySlot(EquipmentSlot.HEAD).is(Items.CARVED_PUMPKIN), "One carved pumpkin must equip to head");
+		helper.assertTrue(afterRespawn.getItemBySlot(EquipmentSlot.HEAD).getCount() == 1, "Head slot must hold exactly 1 carved pumpkin");
+		helper.assertTrue(countInMainInventory(inv, Items.CARVED_PUMPKIN) == 2, "Remaining 2 carved pumpkins must land in regular inventory");
+		helper.assertTrue(totalItemCount(inv) == 3, "Total item count must be 3");
+		helper.assertTrue(!SlotMemoryData.get(level.getServer()).hasActiveSnapshot(playerId, now), "Pumpkin snapshot must auto-clear");
+
+		try {
+			var parsed = level.getServer().getCommands().parseBox().parse(
+					"backinplace clear",
+					ParseContext.of(level.getServer().createCommandSourceStack())
+			);
+			helper.assertTrue(!parsed.isEmpty(), "/backinplace clear command must be registered on server");
+			parsed.unpack();
+		} catch (Exception e) {
+			throw new AssertionError("/backinplace clear command failed to parse", e);
+		}
+		helper.succeed();
+	}
+
+	private static void pickUpDrops(List<ItemEntity> drops, Player player) {
+		for (ItemEntity drop : drops) {
+			drop.setNoPickUpDelay();
+			drop.playerTouch(player);
+		}
 	}
 
 	private static CompoundTag encodeData(ServerLevel level) {

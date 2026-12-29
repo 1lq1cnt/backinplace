@@ -223,12 +223,11 @@ public final class SlotMemoryData extends SavedData {
 		return slot >= Inventory.INVENTORY_SIZE ? slot - Inventory.INVENTORY_SIZE : slot + 10;
 	}
 
-	private static boolean canUpgradeArmor(Inventory inventory, EquipmentSlot eqSlot, ItemStack incoming, ItemStack worn, PlayerSnapshot snapshot) {
+	private static boolean isArmorUpgradeEligible(Inventory inventory, EquipmentSlot eqSlot, ItemStack incoming, ItemStack worn) {
 		return eqSlot.isArmor()
 				&& inventory.player.isEquippableInSlot(incoming, eqSlot)
 				&& (inventory.player.isCreative() || !EnchantmentHelper.has(worn, EnchantmentEffectComponents.PREVENT_ARMOR_CHANGE))
-				&& GearComparison.isStrictlyBetterArmor(incoming, worn, eqSlot)
-				&& findFreeSlotForDisplacement(inventory, Inventory.NOT_FOUND_INDEX, snapshot) != Inventory.NOT_FOUND_INDEX;
+				&& GearComparison.isStrictlyBetterArmor(incoming, worn, eqSlot);
 	}
 
 	private static boolean isBlockedSlot(Inventory inventory, int slot, ItemStack incoming) {
@@ -239,9 +238,13 @@ public final class SlotMemoryData extends SavedData {
 					&& (eqSlot == EquipmentSlot.OFFHAND || inventory.player.isEquippableInSlot(incoming, eqSlot));
 		}
 		ItemStack existing = inventory.getItem(slot);
-		return !existing.isEmpty()
-				&& !ItemStack.isSameItemSameComponents(existing, incoming)
-				&& GearComparison.isStrictlyBetterSlotItem(existing, incoming);
+		if (existing.isEmpty()) {
+			return false;
+		}
+		if (ItemStack.isSameItemSameComponents(existing, incoming)) {
+			return !existing.isStackable() || existing.getCount() >= inventory.getMaxStackSize(existing);
+		}
+		return GearComparison.isStrictlyBetterSlotItem(existing, incoming);
 	}
 
 	private static boolean canPlaceInSlot(Inventory inventory, int slot, ItemStack incoming, PlayerSnapshot snapshot) {
@@ -254,7 +257,8 @@ public final class SlotMemoryData extends SavedData {
 			if (worn.isEmpty()) {
 				return eqSlot == EquipmentSlot.OFFHAND || inventory.player.isEquippableInSlot(incoming, eqSlot);
 			}
-			return canUpgradeArmor(inventory, eqSlot, incoming, worn, snapshot);
+			return isArmorUpgradeEligible(inventory, eqSlot, incoming, worn)
+					&& findFreeSlotForDisplacement(inventory, Inventory.NOT_FOUND_INDEX, snapshot) != Inventory.NOT_FOUND_INDEX;
 		}
 
 		ItemStack existing = inventory.getItem(slot);
@@ -285,7 +289,7 @@ public final class SlotMemoryData extends SavedData {
 				inventory.setChanged();
 				return true;
 			}
-			if (!canUpgradeArmor(inventory, eqSlot, incoming, worn, snapshot)) {
+			if (!isArmorUpgradeEligible(inventory, eqSlot, incoming, worn)) {
 				return false;
 			}
 			int freeSlot = findFreeSlotForDisplacement(inventory, Inventory.NOT_FOUND_INDEX, snapshot);
@@ -356,6 +360,8 @@ public final class SlotMemoryData extends SavedData {
 	}
 
 	private record ItemSignature(Identifier itemId, String componentHash) {
+		private static final String UNHASHABLE = "?";
+
 		static final Codec<ItemSignature> CODEC = RecordCodecBuilder.create(instance -> instance.group(
 				Identifier.CODEC.fieldOf("item").forGetter(ItemSignature::itemId),
 				Codec.STRING.optionalFieldOf("hash", "").forGetter(ItemSignature::componentHash)
@@ -386,13 +392,13 @@ public final class SlotMemoryData extends SavedData {
 						.encodeStart(registries.createSerializationContext(NbtOps.INSTANCE), patch)
 						.result();
 				if (encoded.isEmpty()) {
-					return "";
+					return UNHASHABLE;
 				}
 				MessageDigest digest = MessageDigest.getInstance("SHA-256");
 				hashTag(encoded.get(), digest);
 				return HexFormat.of().formatHex(digest.digest());
 			} catch (Exception ignored) {
-				return "";
+				return UNHASHABLE;
 			}
 		}
 

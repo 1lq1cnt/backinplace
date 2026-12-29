@@ -72,6 +72,7 @@ def readToken = { String propKey, String envKey ->
 publishMods {
 	file = tasks.jar.archiveFile
 	version = project.version.toString()
+	displayName = "Back in Place ${project.version} (MC ${project.minecraft_version})"
 	type = STABLE
 	modLoaders.add('fabric')
 	changelog = providers.fileContents(layout.projectDirectory.file('CHANGELOG.md')).asText.orElse("Release ${project.version}")

@@ -22,6 +22,8 @@ import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.level.block.Block;
 
 final class GearComparison {
+	private static final double BASE_ATTACK_DAMAGE = 1.0;
+
 	private GearComparison() {
 	}
 
@@ -95,8 +97,8 @@ final class GearComparison {
 				if (mineCmp < 0 || overrideCmp < 0) {
 					return false;
 				}
-				double candDmg = attr(candidate, Attributes.ATTACK_DAMAGE, EquipmentSlot.MAINHAND, 0.0);
-				double baseDmg = attr(baseline, Attributes.ATTACK_DAMAGE, EquipmentSlot.MAINHAND, 0.0);
+				double candDmg = attr(candidate, Attributes.ATTACK_DAMAGE, EquipmentSlot.MAINHAND, BASE_ATTACK_DAMAGE);
+				double baseDmg = attr(baseline, Attributes.ATTACK_DAMAGE, EquipmentSlot.MAINHAND, BASE_ATTACK_DAMAGE);
 				double candAtkSpd = attr(candidate, Attributes.ATTACK_SPEED, EquipmentSlot.MAINHAND, Attributes.DEFAULT_ATTACK_SPEED);
 				double baseAtkSpd = attr(baseline, Attributes.ATTACK_SPEED, EquipmentSlot.MAINHAND, Attributes.DEFAULT_ATTACK_SPEED);
 				if (candDmg < baseDmg || candAtkSpd < baseAtkSpd) {
@@ -116,9 +118,9 @@ final class GearComparison {
 		} else if (candTool != null || baseTool != null) {
 			return false;
 		} else if (candidate.has(DataComponents.WEAPON) && baseline.has(DataComponents.WEAPON)) {
-			double candDmg = attr(candidate, Attributes.ATTACK_DAMAGE, EquipmentSlot.MAINHAND, 0.0);
-			double baseDmg = attr(baseline, Attributes.ATTACK_DAMAGE, EquipmentSlot.MAINHAND, 0.0);
-			if (candDmg > 0.0 && baseDmg > 0.0) {
+			double candDmg = attr(candidate, Attributes.ATTACK_DAMAGE, EquipmentSlot.MAINHAND, BASE_ATTACK_DAMAGE);
+			double baseDmg = attr(baseline, Attributes.ATTACK_DAMAGE, EquipmentSlot.MAINHAND, BASE_ATTACK_DAMAGE);
+			if (candDmg > BASE_ATTACK_DAMAGE && baseDmg > BASE_ATTACK_DAMAGE) {
 				double candAtkSpd = attr(candidate, Attributes.ATTACK_SPEED, EquipmentSlot.MAINHAND, Attributes.DEFAULT_ATTACK_SPEED);
 				double baseAtkSpd = attr(baseline, Attributes.ATTACK_SPEED, EquipmentSlot.MAINHAND, Attributes.DEFAULT_ATTACK_SPEED);
 				if (candDmg < baseDmg || candAtkSpd < baseAtkSpd) {
@@ -132,8 +134,8 @@ final class GearComparison {
 		}
 
 		if (candidate.is(baseline.getItem()) && candDur > 0 && baseDur > 0) {
-			double candDmg = attr(candidate, Attributes.ATTACK_DAMAGE, EquipmentSlot.MAINHAND, 0.0);
-			double baseDmg = attr(baseline, Attributes.ATTACK_DAMAGE, EquipmentSlot.MAINHAND, 0.0);
+			double candDmg = attr(candidate, Attributes.ATTACK_DAMAGE, EquipmentSlot.MAINHAND, BASE_ATTACK_DAMAGE);
+			double baseDmg = attr(baseline, Attributes.ATTACK_DAMAGE, EquipmentSlot.MAINHAND, BASE_ATTACK_DAMAGE);
 			double candAtkSpd = attr(candidate, Attributes.ATTACK_SPEED, EquipmentSlot.MAINHAND, Attributes.DEFAULT_ATTACK_SPEED);
 			double baseAtkSpd = attr(baseline, Attributes.ATTACK_SPEED, EquipmentSlot.MAINHAND, Attributes.DEFAULT_ATTACK_SPEED);
 			return candDmg >= baseDmg && candAtkSpd >= baseAtkSpd && enchCmp > 0;
