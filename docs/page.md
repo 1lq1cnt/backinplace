@@ -44,6 +44,9 @@ Stop spending half a minute manually rearranging your hotbar, shield, and armor 
 - **Environment:** Client: Optional · Server: Required
 - **Dependencies:** Fabric API (required)
 - **License:** MIT
+- **Published (1.0.0):**
+  - Modrinth: https://modrinth.com/mod/back-in-place-fabric (`sScRq0sO`)
+  - CurseForge: https://www.curseforge.com/minecraft/mc-mods/back-in-place-fabric (`1915860`, name: `Back in Place (Fabric)`)
 - **Icons:**
   - Web listing upload: `docs/icon-512.png` (512×512)
   - Bundled in JAR: `src/main/resources/assets/backinplace/icon.png` (128×128)

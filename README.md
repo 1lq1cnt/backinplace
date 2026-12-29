@@ -29,3 +29,7 @@ Pick up your death loot and watch every tool, weapon, shield, and armor piece sn
 
 ## License
 MIT — see [LICENSE](LICENSE).
+
+## Links (1.0.0)
+- Modrinth: https://modrinth.com/mod/back-in-place-fabric (`sScRq0sO`)
+- CurseForge: https://www.curseforge.com/minecraft/mc-mods/back-in-place-fabric (`1915860`)
